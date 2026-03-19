@@ -1,0 +1,42 @@
+experiment_name: deams_maniskill3_track1
+swarm_name: deams-blackwell-8
+objective: >-
+  Decentralized epistemic alignment for heterogeneous multimodal agents on multi-agent embodied planning.
+models:
+  - model_name: Qwen/Qwen2.5-VL-7B-Instruct
+    count: 2
+    role: perception
+    quantization: bf16
+  - model_name: OpenGVLab/InternVL3-8B
+    count: 2
+    role: reasoning
+    quantization: bf16
+uncertainty_quantification:
+  num_samples: 5
+  temperature: 1.0
+  top_p: 0.9
+  semantic_judge_model: microsoft/Phi-3.5-mini-instruct
+belief_exchange:
+  transport: nvlink
+  tuple_fields: [semantic_class, uncertainty, feature_vector, belief_distribution]
+  consensus_rule: confidence_weighted_bayesian_average
+training:
+  algorithm: MAGRPO
+  learning_rate: 2.0e-5
+  lora_rank: 16
+  group_size: 4
+  deepspeed_stage: zero-3
+  zero3_config: configs/deepspeed/zero3_nvfp4.json
+  optimizer: adamw
+  scheduler: cosine
+  use_unsloth: true
+infrastructure:
+  gpus: 8
+  interconnect: nvlink
+  precision: nvfp4
+  gpu_type: NVIDIA Blackwell 6000
+  gpu_memory_gb: 96
+evaluation:
+  datasets: [maniskill3]
+  baselines: [AutoGen, MetaGPT, InternVL3-78B, MoRAgent]
+  metrics: [success_rate, communication_efficiency, expected_calibration_error]

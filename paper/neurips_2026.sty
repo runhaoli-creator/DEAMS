@@ -1,0 +1,73 @@
+% neurips_2026.sty - Simplified NeurIPS 2026 style
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{neurips_2026}[2026/01/01 NeurIPS 2026 submission style]
+
+\RequirePackage{geometry}
+\RequirePackage{fancyhdr}
+\RequirePackage{natbib}
+\RequirePackage{xcolor}
+
+% Page layout
+\geometry{
+  textwidth=6.0in,
+  textheight=9.0in,
+  top=1.0in,
+  left=1.25in,
+}
+
+% Line spacing
+\renewcommand{\baselinestretch}{1.0}
+
+% Options
+\DeclareOption{final}{\relax}
+\DeclareOption{preprint}{\relax}
+\DeclareOption{nonatbib}{\relax}
+\ProcessOptions\relax
+
+% Section formatting
+\renewcommand{\section}{\@startsection{section}{1}{\z@}%
+  {-2.0ex \@plus -0.5ex \@minus -0.2ex}%
+  {1.5ex \@plus 0.3ex \@minus 0.2ex}%
+  {\large\bf\raggedright}}
+
+\renewcommand{\subsection}{\@startsection{subsection}{2}{\z@}%
+  {-1.8ex \@plus -0.5ex \@minus -0.2ex}%
+  {0.8ex \@plus 0.2ex}%
+  {\normalsize\bf\raggedright}}
+
+\renewcommand{\subsubsection}{\@startsection{subsubsection}{3}{\z@}%
+  {-1.5ex \@plus -0.5ex \@minus -0.2ex}%
+  {0.5ex \@plus 0.2ex}%
+  {\normalsize\bf\raggedright}}
+
+% Paragraph
+\renewcommand{\paragraph}{\@startsection{paragraph}{4}{\z@}%
+  {1.5ex \@plus 0.5ex \@minus 0.2ex}{-1em}%
+  {\normalsize\bf}}
+
+% Title
+\def\@maketitle{%
+  \vbox to 0pt{}%
+  \vskip 2em%
+  \begin{center}%
+    {\LARGE\bf \@title \par}%
+    \vskip 1.5em%
+    {\large\lineskip .5em%
+     \begin{tabular}[t]{c}%
+       \@author
+     \end{tabular}\par}%
+    \vskip 1em%
+    {\large \@date}%
+  \end{center}%
+  \par\vskip 1.5em%
+}
+
+% Abstract
+\renewenvironment{abstract}%
+  {\centerline{\large\bf Abstract}\vspace{0.5ex}\begin{quote}}%
+  {\par\end{quote}\vskip 1ex}
+
+% Footnote
+\renewcommand{\footnoterule}{\kern-3pt \hrule width 12pc \kern 2.6pt}
+
+\endinput

@@ -1,0 +1,73 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deams-research"
+version = "0.1.0"
+description = "Decentralized Epistemic Alignment for Heterogeneous Multimodal Swarms"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {text = "Apache-2.0"}
+authors = [
+    {name = "DEAMS Research Scaffold"}
+]
+dependencies = [
+    "numpy>=1.26.0",
+    "pydantic>=2.8.0",
+    "pyyaml>=6.0.1",
+    "rich>=13.7.1",
+    "typer>=0.16.0",
+    "jinja2>=3.1.4",
+    "torch>=2.4.0",
+    "transformers>=4.48.0",
+    "accelerate>=0.34.0",
+    "datasets>=2.21.0",
+    "peft>=0.13.0",
+    "safetensors>=0.4.0",
+    "sentencepiece>=0.2.0",
+    "qwen-vl-utils>=0.0.8",
+    "Pillow>=10.0.0",
+    "tqdm>=4.66.0",
+    "scipy>=1.12.0",
+    "scikit-learn>=1.4.0",
+]
+
+[project.optional-dependencies]
+train = [
+    "torch>=2.4.0",
+    "transformers>=4.53.0",
+    "accelerate>=0.34.0",
+    "datasets>=2.21.0",
+    "peft>=0.13.0",
+    "deepspeed>=0.15.0",
+    "unsloth>=2025.3.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-cov>=5.0.0",
+    "ruff>=0.12.0",
+    "black>=24.8.0",
+]
+
+[project.scripts]
+deams = "deams.cli:app"
+deams-launch = "deams.distributed.launcher:main"
+
+[tool.setuptools.packages.find]
+include = ["deams*"]
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = "test_*.py"

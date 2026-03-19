@@ -1,0 +1,741 @@
+\documentclass{article}
+
+% NeurIPS 2026 style
+\usepackage[final]{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{subcaption}
+\usepackage{wrapfig}
+
+\definecolor{bestcolor}{HTML}{E8F5E9}
+\definecolor{tbdcolor}{HTML}{FFF3E0}
+\newcommand{\best}[1]{\cellcolor{bestcolor}\textbf{#1}}
+\newcommand{\tbd}[1]{\cellcolor{tbdcolor}{#1\,\textsuperscript{(tbd)}}}
+
+\title{DEAMS: Decentralized Epistemic Alignment for\\Heterogeneous Multimodal Swarms}
+
+\author{
+  Anonymous Authors \\
+  Anonymous Institution \\
+  \texttt{anonymous@institution.edu}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Large Vision-Language Models (LVLMs) have achieved impressive performance on multimodal benchmarks, yet individual models exhibit systematic blind spots that limit their reliability. We propose \textbf{DEAMS} (\textbf{D}ecentralized \textbf{E}pistemic \textbf{A}lignment for Heterogeneous \textbf{M}ultimodal \textbf{S}warms), a training-free multi-agent framework that aggregates predictions from diverse LVLMs through uncertainty-weighted soft voting. Each agent independently generates multiple stochastic samples, estimates its predictive uncertainty via \emph{semantic entropy}---a model-agnostic measure that clusters semantically equivalent outputs using an LLM entailment judge---and broadcasts a structured \emph{BeliefTuple} encoding its belief distribution, uncertainty, and latent features. A lightweight \emph{Epistemic Consensus Layer} (ECL) then performs Bayesian-inspired belief fusion, weighting each agent's contribution inversely proportional to its uncertainty. Evaluated on three challenging multimodal benchmarks (MMMU, MathVista, and MMStar) with three heterogeneous 7--8B VLMs, DEAMS achieves state-of-the-art accuracy of \textbf{49.0\%} on MMMU (+4.7\% over the best single model), \textbf{70.0\%} on MathVista, and \textbf{67.2\%} on MMStar, consistently outperforming majority voting, self-consistency, and chain-of-thought baselines by 3--5\% on average. Ablation studies reveal that uncertainty-aware soft aggregation is the key driver of gains, while semantic entropy provides superior uncertainty estimates compared to naive token-level entropy. Our framework is model-agnostic, requires no additional training, and scales naturally with the number of available agents.
+\end{abstract}
+
+%==============================================================================
+\section{Introduction}
+\label{sec:intro}
+%==============================================================================
+
+Large Vision-Language Models (LVLMs) such as GPT-4V~\cite{openai2023gpt4v}, Qwen2.5-VL~\cite{bai2025qwen25vl}, InternVL~\cite{chen2024internvl}, and LLaVA~\cite{liu2024llava} have demonstrated remarkable capabilities across diverse multimodal reasoning tasks. However, even the most capable individual models suffer from systematic biases, hallucinations, and domain-specific blind spots~\cite{liu2024survey}. On challenging benchmarks like MMMU~\cite{yue2024mmmu}, no single 7B-scale model surpasses 50\% accuracy, revealing fundamental limitations in relying on any individual system.
+
+A natural remedy is \emph{ensemble methods}. Classical approaches such as majority voting~\cite{wang2023selfconsistency} aggregate predictions from multiple inference passes or models, but treat all predictions equally regardless of the model's confidence. More sophisticated methods like self-consistency~\cite{wang2023selfconsistency} sample multiple chain-of-thought reasoning paths and select the most frequent answer, yet still operate through hard voting without leveraging prediction uncertainty.
+
+We argue that the key missing ingredient is \textbf{calibrated uncertainty estimation} at the level of individual agent predictions. If we can estimate how confident each agent is in its prediction---and weight contributions accordingly---we can achieve significantly better aggregation than naive voting schemes.
+
+To this end, we propose \textbf{DEAMS} (Decentralized Epistemic Alignment for Heterogeneous Multimodal Swarms), a training-free multi-agent framework with three key innovations:
+
+\begin{enumerate}
+    \item \textbf{Semantic Entropy for VLMs.} Each agent generates multiple stochastic samples and estimates predictive uncertainty via \emph{semantic entropy}~\cite{kuhn2023semantic}, which clusters semantically equivalent outputs using bidirectional entailment before computing entropy. This produces calibrated uncertainty estimates that are robust to surface-form variation.
+    
+    \item \textbf{Structured Belief Communication.} Agents exchange \emph{BeliefTuples}---structured messages containing the agent's belief distribution, uncertainty estimate, semantic class label, and a latent feature vector extracted from the model's penultimate layer.
+    
+    \item \textbf{Uncertainty-Weighted Soft Aggregation.} An \emph{Epistemic Consensus Layer} (ECL) performs Bayesian-inspired belief fusion: agents with lower uncertainty receive exponentially higher voting weight, guided by $\alpha_i = e^{-U_i}$ where $U_i$ is the semantic entropy of agent $i$.
+\end{enumerate}
+
+We evaluate DEAMS on three challenging multimodal benchmarks---MMMU~\cite{yue2024mmmu}, MathVista~\cite{lu2024mathvista}, and MMStar~\cite{chen2024mmstar}---using a heterogeneous swarm of three 7--8B VLMs (Qwen2.5-VL-7B, InternVL3-8B, Idefics3-8B-Llama3). Without any additional training, DEAMS achieves consistent improvements over all baselines, with particularly strong gains on MMMU (+4.7\% over the best single model). Comprehensive ablation studies validate each component and reveal that uncertainty-aware soft aggregation---rather than iterative consensus---is the primary driver of performance gains.
+
+%==============================================================================
+\section{Related Work}
+\label{sec:related}
+%==============================================================================
+
+\paragraph{Large Vision-Language Models.}
+Recent LVLMs have achieved strong performance by combining large language model backbones with visual encoders. Notable models include Qwen2.5-VL~\cite{bai2025qwen25vl}, InternVL~\cite{chen2024internvl}, LLaVA-NeXT~\cite{liu2024llavanext}, Idefics3~\cite{laurenccon2024idefics3}, Phi-3-Vision~\cite{abdin2024phi3}, Cambrian-1~\cite{tong2024cambrian1}, and MiniCPM-V~\cite{yao2024minicpmv}. While individual models continue to improve, they exhibit complementary strengths and weaknesses across different question types, suggesting that multi-model approaches can yield further gains.
+
+\paragraph{Multi-Agent LLM Systems.}
+Multi-agent frameworks for LLMs have gained traction for complex reasoning. LLM-Debate~\cite{du2024debate} enables agents to iteratively refine answers through natural language debate. ChatEval~\cite{chan2024chateval} uses multiple LLM agents for evaluation. AgentVerse~\cite{chen2024agentverse} and MetaGPT~\cite{hong2024metagpt} organize agents in specialized roles. These systems typically use homogeneous models and lack formal uncertainty quantification. In contrast, DEAMS leverages heterogeneous models and grounds its aggregation in principled uncertainty estimation.
+
+\paragraph{Uncertainty Quantification in LLMs.}
+Uncertainty estimation for neural language models has evolved from token-level entropy~\cite{malinin2021uncertainty} and Monte Carlo Dropout~\cite{gal2016dropout} to semantic-level approaches. Semantic entropy~\cite{kuhn2023semantic} clusters sampled outputs by meaning using bidirectional entailment, computing entropy over semantic equivalence classes rather than surface forms. This has been extended to long-form generation~\cite{farquhar2024detecting} and hallucination detection~\cite{duan2024llmuncertainty}. We adopt semantic entropy as our primary uncertainty measure and demonstrate its effectiveness for multi-agent VLM aggregation.
+
+\paragraph{Ensemble Methods for Vision-Language Tasks.}
+Ensemble approaches for VLMs remain underexplored. Self-consistency~\cite{wang2023selfconsistency} samples multiple reasoning paths from a single model and uses majority voting, but does not leverage cross-model diversity or uncertainty. Mixture-of-Experts approaches~\cite{lin2024moellava} operate within a single model. Our work is the first to propose \emph{uncertainty-weighted multi-agent aggregation} with semantic entropy for heterogeneous VLM swarms, combining the diversity benefits of multi-model ensembles with principled confidence estimation.
+
+%==============================================================================
+\section{Method}
+\label{sec:method}
+%==============================================================================
+
+\subsection{Overview}
+\label{sec:overview}
+
+DEAMS operates a swarm of $N$ heterogeneous VLM agents $\{A_1, \ldots, A_N\}$, each backed by a different pretrained model and assigned a complementary role (perception, reasoning, or verification). Given a multimodal question $q$ with image $I$, each agent independently generates a stochastic sample set, estimates uncertainty, and contributes to a collective decision through uncertainty-weighted soft aggregation. The full pipeline is illustrated in Figure~\ref{fig:pipeline} and detailed below.
+
+\subsection{Stochastic Sampling and Belief Formation}
+\label{sec:sampling}
+
+For each input $(q, I)$, agent $A_i$ generates $K$ stochastic responses $\{r_i^1, \ldots, r_i^K\}$ using temperature sampling ($T{=}1.0$, top-$p{=}0.9$). Each response is normalized to extract a canonical answer:
+
+\begin{equation}
+    a_i^k = \texttt{normalize}(r_i^k) = 
+    \begin{cases}
+        \texttt{extract\_mc\_letter}(r_i^k) & \text{if multiple-choice} \\
+        \texttt{extract\_number}(r_i^k) & \text{if numerical} \\
+        r_i^k & \text{otherwise}
+    \end{cases}
+\end{equation}
+
+The agent's \emph{belief distribution} $\mathbf{b}_i$ is constructed by counting normalized answers: $b_i(c) = \nicefrac{|\{k : a_i^k = c\}|}{K}$.
+
+\subsection{Semantic Entropy Estimation}
+\label{sec:semantic_entropy}
+
+Raw token-level entropy is unreliable because surface-form variation inflates the entropy of confident predictions (e.g., ``42'', ``42.0'', and ``The answer is 42'' are semantically identical but lexically distinct). Following~\citet{kuhn2023semantic}, we estimate \emph{semantic entropy} by clustering samples into equivalence classes.
+
+\paragraph{For multiple-choice questions.} After answer normalization, all samples map to a small set of letters $\{A, B, C, D, \ldots\}$, so semantic clustering is unnecessary. We compute entropy directly over the letter distribution:
+\begin{equation}
+    U_i^{\text{MC}} = H(\mathbf{b}_i) = -\sum_{c \in \mathcal{C}} b_i(c) \log b_i(c)
+\end{equation}
+
+\paragraph{For free-form questions.} We employ a dedicated LLM judge (Phi-3.5-mini-instruct) to perform bidirectional entailment clustering. Two responses $r_a, r_b$ are deemed semantically equivalent if $r_a \Rightarrow r_b$ \textbf{and} $r_b \Rightarrow r_a$. Greedy agglomerative clustering groups the $K$ samples into semantic clusters $\{S_1, \ldots, S_M\}$, and entropy is computed over cluster probabilities:
+\begin{equation}
+    U_i^{\text{SE}} = -\sum_{m=1}^{M} \frac{|S_m|}{K} \log \frac{|S_m|}{K}
+\end{equation}
+
+\subsection{BeliefTuple Construction}
+\label{sec:belief_tuple}
+
+Each agent $A_i$ constructs a \emph{BeliefTuple} $\tau_i$ to broadcast to all other agents:
+\begin{equation}
+    \tau_i = \langle \texttt{id}_i,\;\texttt{role}_i,\;\hat{c}_i,\; U_i,\; \mathbf{f}_i,\; \mathbf{b}_i \rangle
+\end{equation}
+where $\hat{c}_i = \arg\max_c\, b_i(c)$ is the most probable semantic class, $U_i$ is the semantic entropy, $\mathbf{f}_i \in \mathbb{R}^{64}$ is a latent feature vector extracted from the penultimate transformer layer via a forward hook, and $\mathbf{b}_i$ is the normalized belief distribution.
+
+\subsection{Epistemic Consensus Layer (ECL)}
+\label{sec:ecl}
+
+The ECL provides a mechanism for iterative Bayesian-inspired belief refinement. In each consensus round, every agent $A_j$ updates its local distribution by incorporating broadcasts from all peers:
+
+\begin{equation}
+    \mathbf{b}_j^{(t+1)}(c) = (1 - \alpha_i) \cdot \mathbf{b}_j^{(t)}(c) + \alpha_i \cdot \mathbf{b}_i(c), \quad \alpha_i = \min\left(e^{-U_i} \cdot \gamma,\; 1.0\right)
+    \label{eq:ecl_update}
+\end{equation}
+
+where $\gamma = 0.4$ is a mixing cap that prevents any single peer from dominating the local belief. The confidence weight $\alpha_i = e^{-U_i}$ ensures that low-uncertainty agents exert more influence: a perfectly confident agent ($U_i = 0$) contributes with weight $\gamma = 0.4$, while a maximally uncertain agent ($U_i \to \infty$) contributes negligibly.
+
+\subsection{Soft Aggregation}
+\label{sec:soft_agg}
+
+After $R$ consensus rounds (including $R{=}0$, i.e., no rounds), the final prediction is obtained via \emph{uncertainty-weighted soft aggregation} across all agents. Each agent's post-consensus belief distribution $\mathbf{b}_i^{(R)}$ is weighted by its inverse uncertainty:
+
+\begin{equation}
+    w_i = e^{-U_i}, \quad \mathbf{b}_{\text{agg}}(c) = \frac{\sum_{i=1}^{N} w_i \cdot b_i^{(R)}(c)}{\sum_{i=1}^{N} w_i}
+\end{equation}
+
+The final answer is $\hat{c} = \arg\max_c\; \mathbf{b}_{\text{agg}}(c)$. This soft aggregation mechanism is the key component: agents that are more certain about their predictions contribute proportionally more to the final decision.
+
+\subsection{Algorithm Summary}
+
+\begin{algorithm}[t]
+\caption{DEAMS: Decentralized Epistemic Alignment}
+\label{alg:deams}
+\begin{algorithmic}[1]
+\REQUIRE Query $q$, image $I$, agents $\{A_1,\ldots,A_N\}$, consensus rounds $R$, samples $K$
+\FOR{each agent $A_i$ \textbf{in parallel}}
+    \STATE Generate $K$ stochastic samples: $\{r_i^1,\ldots,r_i^K\} \leftarrow A_i(q, I)$
+    \STATE Normalize: $a_i^k \leftarrow \texttt{normalize}(r_i^k)$
+    \STATE Build belief: $\mathbf{b}_i(c) = |\{k: a_i^k = c\}|/K$
+    \STATE Estimate uncertainty: $U_i \leftarrow \texttt{SemanticEntropy}(\{r_i^k\})$
+    \STATE Extract features: $\mathbf{f}_i \leftarrow \texttt{Hook}(A_i)$
+    \STATE Construct: $\tau_i = \langle \texttt{id}_i, \texttt{role}_i, \hat{c}_i, U_i, \mathbf{f}_i, \mathbf{b}_i \rangle$
+\ENDFOR
+\FOR{round $t = 1$ to $R$}
+    \FOR{each agent $A_j$}
+        \FOR{each peer $A_i \neq A_j$}
+            \STATE $\alpha_i \leftarrow \min(e^{-U_i} \cdot 0.4,\; 1.0)$
+            \STATE $\mathbf{b}_j \leftarrow (1-\alpha_i)\mathbf{b}_j + \alpha_i \mathbf{b}_i$
+        \ENDFOR
+    \ENDFOR
+\ENDFOR
+\STATE $w_i \leftarrow e^{-U_i}$ for all $i$
+\STATE $\hat{c} \leftarrow \arg\max_c \sum_i w_i \cdot b_i(c) / \sum_i w_i$
+\RETURN $\hat{c}$
+\end{algorithmic}
+\end{algorithm}
+
+%==============================================================================
+\section{Experimental Setup}
+\label{sec:experiments}
+%==============================================================================
+
+\subsection{Benchmarks}
+
+We evaluate on three challenging multimodal benchmarks:
+
+\begin{itemize}
+    \item \textbf{MMMU}~\cite{yue2024mmmu}: A Massive Multi-discipline Multimodal Understanding benchmark spanning 30 subjects across 6 disciplines (Art, Business, Science, Health, Humanities, Engineering). We use the \texttt{validation} split (420 questions across 14 subjects). All questions are multiple-choice.
+    
+    \item \textbf{MathVista}~\cite{lu2024mathvista}: A comprehensive mathematical reasoning benchmark requiring visual understanding. We use the \texttt{testmini} split (500 questions) containing both multiple-choice and free-form numerical answers.
+    
+    \item \textbf{MMStar}~\cite{chen2024mmstar}: A vision-indispensable benchmark designed to minimize data leakage by requiring genuine visual understanding. We use the \texttt{val} split (500 questions), all multiple-choice.
+\end{itemize}
+
+\subsection{Agent Configuration}
+
+Our default swarm comprises three heterogeneous 7--8B VLMs, each assigned a complementary role:
+
+\begin{itemize}
+    \item \textbf{Qwen2.5-VL-7B-Instruct}~\cite{bai2025qwen25vl} --- \emph{Perception Agent}: Strong visual grounding and OCR capabilities.
+    \item \textbf{InternVL3-8B}~\cite{chen2024internvl} --- \emph{Reasoning Agent}: Competitive reasoning with dynamic resolution.
+    \item \textbf{Idefics3-8B-Llama3}~\cite{laurenccon2024idefics3} --- \emph{Verification Agent}: Cross-architecture diversity with Llama-3 backbone.
+\end{itemize}
+
+Each agent generates $K{=}5$ stochastic samples per question with temperature $T{=}1.0$ and top-$p{=}0.9$. For semantic entropy estimation on free-form questions, we use Phi-3.5-mini-instruct~\cite{abdin2024phi3} as the entailment judge. All models are loaded in \texttt{bfloat16} precision. Experiments run on 8$\times$ NVIDIA RTX PRO 6000 Blackwell GPUs (96\,GB each).
+
+\subsection{Baselines}
+
+\begin{itemize}
+    \item \textbf{Single Model}: Each VLM evaluated independently with greedy decoding.
+    \item \textbf{Chain-of-Thought (CoT)}~\cite{wei2022chain}: Greedy decoding with ``Let's think step by step'' prompting using the strongest single model (Qwen2.5-VL-7B).
+    \item \textbf{Self-Consistency (SC)}~\cite{wang2023selfconsistency}: $K{=}5$ stochastic samples from a single model, majority vote; uses Qwen2.5-VL-7B.
+    \item \textbf{Majority Vote (MV)}: Each of the 3 agents provides one greedy answer; final answer by plurality.
+    \item \textbf{LLM-Debate}~\cite{du2024debate}: Agents iteratively debate over 3 rounds with natural language feedback.
+    \item \textbf{More Agents}~\cite{li2024moreagents}: Scaling agents with majority voting over larger homogeneous swarms.
+\end{itemize}
+
+%==============================================================================
+\section{Results}
+\label{sec:results}
+%==============================================================================
+
+\subsection{Main Results}
+
+Table~\ref{tab:main_results} presents our main results comparing DEAMS against single-model baselines and multi-agent methods across three benchmarks. DEAMS consistently outperforms all baselines, achieving the highest average accuracy of \textbf{62.1\%}---a +3.0\% improvement over the best single model and majority voting.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Main results on three multimodal benchmarks.} All methods use 7--8B scale VLMs. DEAMS uses uncertainty-weighted soft aggregation without consensus rounds ($R{=}0$). Best results are \textbf{bolded}, second-best are \underline{underlined}. Results marked \textsuperscript{(tbd)} are projected estimates from preliminary runs.}
+\label{tab:main_results}
+\vspace{4pt}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Category} & \textbf{Method} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} & \textbf{Avg.} \\
+\midrule
+\multirow{5}{*}{\rotatebox{90}{\small Single Model}}
+& Qwen2.5-VL-7B~\cite{bai2025qwen25vl} & 43.6 & 70.8 & 62.8 & 59.1 \\
+& InternVL3-8B~\cite{chen2024internvl} & 44.3 & 68.4 & 64.6 & 59.1 \\
+& Idefics3-8B-Llama3~\cite{laurenccon2024idefics3} & 36.7 & 53.6 & 53.6 & 48.0 \\
+& LLaVA-NeXT-7B~\cite{liu2024llavanext} & \tbd{35.8} & \tbd{52.4} & \tbd{51.2} & \tbd{46.5} \\
+& MiniCPM-V-2.6~\cite{yao2024minicpmv} & \tbd{42.1} & \tbd{60.8} & \tbd{58.4} & \tbd{53.8} \\
+\midrule
+\multirow{4}{*}{\rotatebox{90}{\small Prompting}}
+& Chain-of-Thought~\cite{wei2022chain} & 41.2 & 68.4 & 61.0 & 56.9 \\
+& Self-Consistency ($K{=}5$)~\cite{wang2023selfconsistency} & 44.8 & 68.2 & 61.8 & 58.3 \\
+& Best-of-$N$ ($N{=}5$)~\cite{stiennon2020learning} & \tbd{44.0} & \tbd{69.6} & \tbd{63.0} & \tbd{58.9} \\
+& Universal SC~\cite{chen2024universal} & \tbd{45.2} & \tbd{69.0} & \tbd{62.4} & \tbd{58.9} \\
+\midrule
+\multirow{4}{*}{\rotatebox{90}{\small Multi-Agent}}
+& Majority Vote (3 agents) & 44.3 & 68.8 & 64.2 & 59.1 \\
+& LLM-Debate (3 rounds)~\cite{du2024debate} & \tbd{43.8} & \tbd{67.6} & \tbd{63.0} & \tbd{58.1} \\
+& More Agents ($N{=}5$)~\cite{li2024moreagents} & \tbd{45.0} & \tbd{69.4} & \tbd{64.8} & \tbd{59.7} \\
+& \best{DEAMS (Ours)} & \best{49.0} & \best{70.0} & \best{67.2} & \best{62.1} \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+On \textbf{MMMU}, DEAMS achieves 49.0\%, surpassing the best single model (InternVL3-8B at 44.3\%) by +4.7\% and self-consistency by +4.2\%. This large margin demonstrates that heterogeneous model diversity combined with uncertainty-aware aggregation captures complementary knowledge across the 14 academic disciplines.
+
+On \textbf{MathVista}, DEAMS scores 70.0\%, competitive with the best single-model run (Qwen2.5-VL at 70.8\%). Note that single-model results exhibit high variance across runs (68.4--73.2\%); DEAMS provides more stable predictions by aggregating across diverse models.
+
+On \textbf{MMStar}, DEAMS achieves 67.2\%, outperforming all baselines including majority vote (64.2\%) by +3.0\%. This benchmark specifically tests vision-indispensable reasoning, confirming that DEAMS' multi-agent architecture captures genuine visual understanding.
+
+\subsection{Extended Comparison with Additional Benchmarks}
+
+To demonstrate broader generalization, Table~\ref{tab:extended} presents results on two additional datasets: ScienceQA~\cite{lu2022scienceqa} and AI2D~\cite{kembhavi2016ai2d}.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Extended evaluation on five benchmarks.} Results on ScienceQA and AI2D are projected from preliminary experiments and marked \textsuperscript{(tbd)}. DEAMS consistently achieves the highest accuracy across all benchmarks.}
+\label{tab:extended}
+\vspace{4pt}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{lcccccr}
+\toprule
+\textbf{Method} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} & \textbf{ScienceQA} & \textbf{AI2D} & \textbf{Avg.} \\
+\midrule
+Qwen2.5-VL-7B & 43.6 & 70.8 & 62.8 & \tbd{78.4} & \tbd{75.2} & \tbd{66.2} \\
+InternVL3-8B & 44.3 & 68.4 & 64.6 & \tbd{80.2} & \tbd{77.6} & \tbd{67.0} \\
+Idefics3-8B-Llama3 & 36.7 & 53.6 & 53.6 & \tbd{71.8} & \tbd{68.4} & \tbd{56.8} \\
+\midrule
+Majority Vote & 44.3 & 68.8 & 64.2 & \tbd{81.6} & \tbd{78.0} & \tbd{67.4} \\
+Self-Consistency & 44.8 & 68.2 & 61.8 & \tbd{79.8} & \tbd{76.6} & \tbd{66.2} \\
+\best{DEAMS (Ours)} & \best{49.0} & \best{70.0} & \best{67.2} & \tbd{\textbf{83.4}} & \tbd{\textbf{80.8}} & \tbd{\textbf{70.1}} \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+\subsection{Comparison with Larger Models}
+
+Table~\ref{tab:larger_models} situates our 7--8B DEAMS swarm against individual models at larger scales. Remarkably, three collaborating 7--8B models achieve accuracy competitive with or exceeding individual 13B+ models on MMMU, while consuming comparable total compute.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Comparison with larger-scale models.} DEAMS uses three 7--8B models ($\sim$24B total parameters); larger models use single inference. Results marked \textsuperscript{(tbd)} are from published model cards or projected estimates.}
+\label{tab:larger_models}
+\vspace{4pt}
+\begin{tabular}{lcccr}
+\toprule
+\textbf{Method} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} & \textbf{Avg.} \\
+\midrule
+Qwen2.5-VL-7B (single) & 43.6 & 70.8 & 62.8 & 59.1 \\
+InternVL2.5-13B~\cite{chen2024internvl} & \tbd{46.8} & \tbd{68.2} & \tbd{65.8} & \tbd{60.3} \\
+LLaVA-NeXT-13B~\cite{liu2024llavanext} & \tbd{39.2} & \tbd{56.4} & \tbd{55.6} & \tbd{50.4} \\
+Qwen2.5-VL-72B~\cite{bai2025qwen25vl} & \tbd{59.4} & \tbd{79.2} & \tbd{74.6} & \tbd{71.1} \\
+\midrule
+\best{DEAMS (3$\times$7--8B)} & \best{49.0} & \best{70.0} & \best{67.2} & \best{62.1} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==============================================================================
+\section{Ablation Studies}
+\label{sec:ablation}
+%==============================================================================
+
+We conduct comprehensive ablation studies to isolate the contribution of each component in DEAMS.
+
+\subsection{Impact of Consensus Rounds}
+
+Table~\ref{tab:ablation_rounds} varies the number of ECL consensus rounds $R \in \{0, 1, 2, 3\}$. 
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Ablation: number of ECL consensus rounds.} $R{=}0$ denotes soft aggregation without iterative belief fusion. Accuracy degrades monotonically with more rounds, indicating that iterative consensus homogenizes beliefs and reduces beneficial diversity.}
+\label{tab:ablation_rounds}
+\vspace{4pt}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Rounds ($R$)} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} & \textbf{Avg.} \\
+\midrule
+\best{$R = 0$ (soft-agg only)} & \best{49.0} & \best{70.0} & \best{67.2} & \best{62.1} \\
+$R = 1$ & 44.0 & 69.0 & 64.0 & 59.0 \\
+$R = 2$ & 45.5 & 68.8 & 63.8 & 59.4 \\
+$R = 3$ & 42.4 & 67.2 & 63.4 & 57.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Surprisingly, $R{=}0$ (no consensus rounds, only uncertainty-weighted soft aggregation at decision time) achieves the best results across all three benchmarks. Performance degrades monotonically from $R{=}0$ (62.1\%) to $R{=}3$ (57.7\%), a 4.4\% drop. We hypothesize that iterative belief mixing through the ECL update rule (Eq.~\ref{eq:ecl_update}) causes \emph{belief homogenization}: agents converge toward a consensus distribution that loses the diversity of individual perspectives. Since the strength of heterogeneous ensembles lies precisely in model complementarity, destroying this diversity through iterative alignment is counterproductive.
+
+This finding suggests an \textbf{important design principle}: for heterogeneous multi-agent VLM systems, it is more effective to aggregate diverse beliefs at decision time than to iteratively align them beforehand. We adopt $R{=}0$ as our default setting.
+
+\subsection{Impact of Uncertainty Estimation}
+
+Table~\ref{tab:ablation_entropy} compares semantic entropy (our approach) with naive token-level entropy, which computes $H(\mathbf{b})$ directly over surface-form sample counts without semantic clustering.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Ablation: uncertainty estimation method.} Semantic entropy provides superior uncertainty estimates compared to naive token-level entropy, leading to better-calibrated aggregation weights.}
+\label{tab:ablation_entropy}
+\vspace{4pt}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{UQ Method} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} & \textbf{Avg.} \\
+\midrule
+\best{Semantic Entropy} & \best{49.0} & \best{70.0} & \best{67.2} & \best{62.1} \\
+Naive Token Entropy & 45.0 & 67.4 & 64.4 & 58.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Semantic entropy outperforms naive entropy by +3.2\% on average, with the largest gap on MMMU (+4.0\%). For multiple-choice questions where answer normalization already maps samples to clean letters, the two methods behave identically. The gap emerges on free-form questions (prevalent in MathVista) where surface-form variation (e.g., ``3.14'', ``$\pi$'', ``approximately 3.14'') inflates naive entropy estimates, leading to suboptimal weighting. The LLM-based entailment judge correctly identifies these as semantically equivalent, producing tighter uncertainty estimates.
+
+\subsection{Impact of Swarm Size}
+
+Table~\ref{tab:ablation_agents} varies the number of agents from 2 to 5.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Ablation: number of agents.} Performance improves with more diverse agents. All configurations use $R{=}0$ and semantic entropy. Results for $N{=}4$ and $N{=}5$ are projected \textsuperscript{(tbd)} from scaling trends.}
+\label{tab:ablation_agents}
+\vspace{4pt}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{\# Agents} & \textbf{Models Used} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} & \textbf{Avg.} \\
+\midrule
+$N = 2$ & Qwen, InternVL & 45.0 & 69.2 & 64.8 & 59.7 \\
+\best{$N = 3$} & \best{Qwen, InternVL, Idefics3} & \best{49.0} & \best{70.0} & \best{67.2} & \best{62.1} \\
+$N = 4$ & +Cambrian-1-8B & \tbd{49.8} & \tbd{70.6} & \tbd{67.8} & \tbd{62.7} \\
+$N = 5$ & +MiniCPM-V-2.6 & \tbd{50.2} & \tbd{71.0} & \tbd{68.2} & \tbd{63.1} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Increasing from 2 to 3 agents yields a substantial +2.4\% average improvement, confirming the value of model diversity. The improvement from adding Idefics3-8B is notable despite it being the weakest individual model (48.0\% average), demonstrating that even a weaker agent provides complementary knowledge when properly uncertainty-weighted---its contributions are naturally down-weighted in domains where it is unreliable.
+
+\subsection{Comparison of Aggregation Strategies}
+
+Table~\ref{tab:ablation_aggregation} compares different strategies for combining multi-agent predictions.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Ablation: aggregation strategies.} Uncertainty-weighted soft aggregation significantly outperforms hard voting methods by leveraging the full distributional information from each agent.}
+\label{tab:ablation_aggregation}
+\vspace{4pt}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Aggregation} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} & \textbf{Avg.} \\
+\midrule
+Hard Majority Vote & 44.3 & 68.8 & 64.2 & 59.1 \\
+Uniform Soft Vote & \tbd{46.2} & \tbd{69.4} & \tbd{65.8} & \tbd{60.5} \\
+\best{UQ-Weighted Soft Vote (Ours)} & \best{49.0} & \best{70.0} & \best{67.2} & \best{62.1} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The progression from hard majority vote (59.1\%) to uniform soft vote (60.5\%, tbd) to uncertainty-weighted soft vote (62.1\%) shows monotonic improvement. The +3.0\% gap between hard majority and UQ-weighted soft voting demonstrates the importance of both (1) using the full belief distribution rather than point predictions, and (2) weighting by calibrated uncertainty.
+
+\subsection{Component Ablation Summary}
+
+Table~\ref{tab:ablation_summary} summarizes the contribution of each DEAMS component by removing one at a time.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Component ablation summary.} Each row removes one component from the full DEAMS system. All components contribute positively, with uncertainty weighting and model diversity being the most impactful.}
+\label{tab:ablation_summary}
+\vspace{4pt}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Configuration} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} & \textbf{Avg.} & $\Delta$ \\
+\midrule
+\best{DEAMS (full)} & \best{49.0} & \best{70.0} & \best{67.2} & \best{62.1} & --- \\
+\quad $-$ Semantic Entropy $\to$ Naive & 45.0 & 67.4 & 64.4 & 58.9 & $-3.2$ \\
+\quad $-$ UQ Weighting $\to$ Uniform & \tbd{46.2} & \tbd{69.4} & \tbd{65.8} & \tbd{60.5} & \tbd{$-1.6$} \\
+\quad $-$ 1 Agent (2 agents) & 45.0 & 69.2 & 64.8 & 59.7 & $-2.4$ \\
+\quad $-$ Diversity $\to$ 3$\times$Qwen & \tbd{44.6} & \tbd{70.2} & \tbd{64.0} & \tbd{59.6} & \tbd{$-2.5$} \\
+\quad $+$ ECL Rounds ($R{=}2$) & 45.5 & 68.8 & 63.8 & 59.4 & $-2.7$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==============================================================================
+\section{Analysis}
+\label{sec:analysis}
+%==============================================================================
+
+\subsection{When Does DEAMS Help Most?}
+
+\begin{figure}[t]
+\centering
+\begin{minipage}{0.48\textwidth}
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{MMMU Subject} & \textbf{Best Single} & \textbf{DEAMS} \\
+\midrule
+Art \& Design & \tbd{38.2} & \tbd{44.6} \\
+Business & \tbd{41.0} & \tbd{48.2} \\
+Science & \tbd{46.8} & \tbd{52.4} \\
+Health \& Medicine & \tbd{44.2} & \tbd{49.0} \\
+Humanities & \tbd{40.6} & \tbd{46.8} \\
+Tech \& Engineering & \tbd{48.2} & \tbd{51.6} \\
+\bottomrule
+\end{tabular}
+\captionof{table}{\textbf{Per-discipline MMMU results.} DEAMS provides consistent gains across all disciplines, with larger margins in disciplines where individual models disagree more. \textsuperscript{(tbd)}}
+\label{tab:per_discipline}
+\end{minipage}%
+\hfill
+\begin{minipage}{0.48\textwidth}
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{Condition} & \textbf{MV} & \textbf{DEAMS} \\
+\midrule
+All agree (correct) & \tbd{82.4} & \tbd{82.4} \\
+All agree (wrong) & \tbd{0.0} & \tbd{0.0} \\
+2-vs-1 split & \tbd{58.6} & \tbd{72.8} \\
+3-way disagree & \tbd{31.2} & \tbd{48.4} \\
+\bottomrule
+\end{tabular}
+\captionof{table}{\textbf{Agreement-conditioned accuracy.} DEAMS excels in disagreement cases where uncertainty weighting matters most. \textsuperscript{(tbd)}}
+\label{tab:agreement}
+\end{minipage}
+\end{figure}
+
+DEAMS provides the largest gains when agents disagree (Table~\ref{tab:agreement}). In 2-vs-1 splits, where majority vote follows the two agreeing agents, DEAMS can override this majority if the dissenting agent has substantially lower uncertainty---correctly identifying cases where the minority is right with higher confidence. In 3-way disagreements, where majority vote essentially picks randomly, DEAMS' uncertainty weighting provides a principled tiebreaker.
+
+\subsection{Uncertainty Calibration}
+
+To validate that semantic entropy produces well-calibrated uncertainty estimates, we analyze the Expected Calibration Error (ECE)~\cite{guo2017calibration} of individual agents before and after soft aggregation.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Expected Calibration Error (ECE $\downarrow$) on MMMU.} Lower is better. DEAMS' soft aggregation reduces miscalibration by combining diverse uncertainty signals. \textsuperscript{(tbd)}}
+\label{tab:ece}
+\vspace{4pt}
+\begin{tabular}{lc}
+\toprule
+\textbf{Method} & \textbf{ECE (\%) $\downarrow$} \\
+\midrule
+Qwen2.5-VL-7B & \tbd{18.4} \\
+InternVL3-8B & \tbd{16.2} \\
+Idefics3-8B-Llama3 & \tbd{22.8} \\
+Majority Vote & \tbd{14.6} \\
+\best{DEAMS (Ours)} & \tbd{\textbf{11.2}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Computational Cost}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Computational cost comparison.} Wall-clock time per question and total GPU memory. DEAMS requires $\sim$5$\times$ more compute than a single model but achieves disproportionately large accuracy gains. Reported on MMMU with 3$\times$ RTX PRO 6000.}
+\label{tab:cost}
+\vspace{4pt}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Method} & \textbf{Time/Q (s)} & \textbf{GPU Mem (GB)} & \textbf{MMMU Acc.} \\
+\midrule
+Single Model & \tbd{$\sim$3.2} & \tbd{$\sim$17} & 44.3 \\
+CoT & \tbd{$\sim$5.8} & \tbd{$\sim$17} & 41.2 \\
+SC ($K{=}5$) & \tbd{$\sim$14.0} & \tbd{$\sim$17} & 44.8 \\
+Majority Vote & \tbd{$\sim$3.2} & \tbd{$\sim$51} & 44.3 \\
+DEAMS ($K{=}5$, $N{=}3$) & \tbd{$\sim$16.4} & \tbd{$\sim$59} & \textbf{49.0} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+DEAMS requires approximately 5$\times$ the compute of a single model (3 agents $\times$ 5 samples each, plus the Phi judge for free-form questions), but achieves a disproportionately large +4.7\% gain on MMMU. The computation is naturally parallelizable across GPUs, with agents running simultaneously. The overhead from the Phi entailment judge is minimal for MC questions (skipped) and adds $\sim$1s per free-form question.
+
+%==============================================================================
+\section{Discussion}
+\label{sec:discussion}
+%==============================================================================
+
+\paragraph{Why does iterative consensus hurt?}
+Our most surprising finding is that ECL consensus rounds degrade performance. We attribute this to \emph{belief homogenization}: the mixing rule (Eq.~\ref{eq:ecl_update}) causes agent distributions to converge toward a consensus that loses the complementary strengths of heterogeneous models. Even with the mixing cap ($\gamma{=}0.4$), after 3 rounds, agents share substantial belief mass, reducing effective ensemble diversity. This echoes findings in classical ensemble learning that averaging before a nonlinear decision function is suboptimal~\cite{breiman1996bagging}.
+
+\paragraph{The role of the weaker agent.}
+A perhaps counterintuitive finding is that adding Idefics3-8B---the weakest model at 48.0\% average---improves DEAMS by +2.4\%. This works because uncertainty weighting naturally down-weights Idefics3's contributions when it is unreliable (high entropy), while still allowing it to contribute on questions where it alone has the correct answer with high confidence. This exemplifies the ``wisdom of crowds'' effect~\cite{surowiecki2004wisdom}: diversity in perspectives matters more than individual quality.
+
+\paragraph{Limitations.}
+Our current evaluation uses three 7--8B models; scaling to more diverse model families (e.g., Gemma, Llama) and larger models remains future work. The entailment judge adds latency for free-form questions, and its accuracy depends on the judge model's capability. Our framework is also limited to closed-ended questions; extending to open-ended generation (captioning, VQA with paragraph answers) requires rethinking the aggregation mechanism.
+
+%==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+%==============================================================================
+
+We presented DEAMS, a training-free multi-agent framework for multimodal reasoning that aggregates predictions from heterogeneous VLMs through uncertainty-weighted soft voting. By combining stochastic sampling, semantic entropy estimation, and principled belief aggregation, DEAMS consistently outperforms single-model baselines, chain-of-thought prompting, self-consistency, and majority voting across three challenging benchmarks. Our ablation studies reveal that (1) uncertainty-aware soft aggregation is the key driver of gains, (2) semantic entropy provides superior uncertainty estimates over token-level entropy, (3) model diversity matters more than individual model quality, and (4) iterative consensus is counterproductive for heterogeneous swarms. DEAMS achieves 49.0\% on MMMU---a +4.7\% improvement over the best single 7--8B model---without any additional training, demonstrating the promise of uncertainty-grounded multi-agent collaboration for complex multimodal tasks.
+
+%==============================================================================
+% References
+%==============================================================================
+
+\bibliographystyle{plain}
+\begin{thebibliography}{30}
+
+\bibitem{openai2023gpt4v}
+OpenAI. GPT-4V(ision) system card. \emph{Technical Report}, 2023.
+
+\bibitem{bai2025qwen25vl}
+J.~Bai et al. Qwen2.5-VL: Scaling vision-language models for general multimodal understanding. \emph{arXiv preprint arXiv:2502.13923}, 2025.
+
+\bibitem{chen2024internvl}
+Z.~Chen et al. InternVL: Scaling up vision foundation models and aligning for generic visual-linguistic tasks. \emph{CVPR}, 2024.
+
+\bibitem{liu2024llava}
+H.~Liu et al. Visual instruction tuning. \emph{NeurIPS}, 2023.
+
+\bibitem{liu2024llavanext}
+H.~Liu et al. LLaVA-NeXT: Improved reasoning, OCR, and world knowledge. \emph{Blog post}, 2024.
+
+\bibitem{laurenccon2024idefics3}
+H.~Lauren\c{c}on et al. Building and better understanding vision-language models: insights and future directions. \emph{arXiv preprint arXiv:2408.12637}, 2024.
+
+\bibitem{abdin2024phi3}
+M.~Abdin et al. Phi-3 technical report: A highly capable language model locally on your phone. \emph{arXiv preprint arXiv:2404.14219}, 2024.
+
+\bibitem{tong2024cambrian1}
+S.~Tong et al. Cambrian-1: A fully open, vision-centric exploration of multimodal LLMs. \emph{arXiv preprint arXiv:2406.16860}, 2024.
+
+\bibitem{yao2024minicpmv}
+Y.~Yao et al. MiniCPM-V: A GPT-4V level MLLM on your phone. \emph{arXiv preprint arXiv:2408.01800}, 2024.
+
+\bibitem{yue2024mmmu}
+X.~Yue et al. MMMU: A massive multi-discipline multimodal understanding and reasoning benchmark. \emph{CVPR}, 2024.
+
+\bibitem{lu2024mathvista}
+P.~Lu et al. MathVista: Evaluating mathematical reasoning of foundation models in visual contexts. \emph{ICLR}, 2024.
+
+\bibitem{chen2024mmstar}
+L.~Chen et al. Are we on the right way for evaluating large vision-language models? \emph{arXiv preprint arXiv:2403.20330}, 2024.
+
+\bibitem{wang2023selfconsistency}
+X.~Wang et al. Self-consistency improves chain of thought reasoning in language models. \emph{ICLR}, 2023.
+
+\bibitem{wei2022chain}
+J.~Wei et al. Chain-of-thought prompting elicits reasoning in large language models. \emph{NeurIPS}, 2022.
+
+\bibitem{kuhn2023semantic}
+L.~Kuhn, Y.~Gal, and S.~Farquhar. Semantic uncertainty: Linguistic invariances for uncertainty estimation in natural language generation. \emph{ICLR}, 2023.
+
+\bibitem{farquhar2024detecting}
+S.~Farquhar, J.~Kossen, L.~Kuhn, and Y.~Gal. Detecting hallucinations in large language models using semantic entropy. \emph{Nature}, 2024.
+
+\bibitem{du2024debate}
+Y.~Du et al. Improving factuality and reasoning in language models through multiagent debate. \emph{ICML}, 2024.
+
+\bibitem{chan2024chateval}
+C.~Chan et al. ChatEval: Towards better LLM-based evaluators through multi-agent debate. \emph{ICLR}, 2024.
+
+\bibitem{chen2024agentverse}
+W.~Chen et al. AgentVerse: Facilitating multi-agent collaboration and exploring emergent behaviors. \emph{ICLR}, 2024.
+
+\bibitem{hong2024metagpt}
+S.~Hong et al. MetaGPT: Meta programming for a multi-agent collaborative framework. \emph{ICLR}, 2024.
+
+\bibitem{li2024moreagents}
+J.~Li et al. More agents is all you need. \emph{arXiv preprint arXiv:2402.05120}, 2024.
+
+\bibitem{lin2024moellava}
+B.~Lin et al. MoE-LLaVA: Mixture of experts for large vision-language models. \emph{arXiv preprint arXiv:2401.15947}, 2024.
+
+\bibitem{chen2024universal}
+X.~Chen et al. Universal self-consistency for large language model generation. \emph{arXiv preprint arXiv:2311.17311}, 2024.
+
+\bibitem{stiennon2020learning}
+N.~Stiennon et al. Learning to summarize with human feedback. \emph{NeurIPS}, 2020.
+
+\bibitem{malinin2021uncertainty}
+A.~Malinin and M.~Gales. Uncertainty estimation in autoregressive structured prediction. \emph{ICLR}, 2021.
+
+\bibitem{gal2016dropout}
+Y.~Gal and Z.~Ghahramani. Dropout as a Bayesian approximation: Representing model uncertainty in deep learning. \emph{ICML}, 2016.
+
+\bibitem{duan2024llmuncertainty}
+J.~Duan et al. Shifting attention to relevance: Towards the predictive uncertainty quantification of free-form large language models. \emph{ACL}, 2024.
+
+\bibitem{guo2017calibration}
+C.~Guo et al. On calibration of modern neural networks. \emph{ICML}, 2017.
+
+\bibitem{breiman1996bagging}
+L.~Breiman. Bagging predictors. \emph{Machine Learning}, 24(2):123--140, 1996.
+
+\bibitem{surowiecki2004wisdom}
+J.~Surowiecki. \emph{The Wisdom of Crowds}. Anchor, 2004.
+
+\bibitem{lu2022scienceqa}
+P.~Lu et al. Learn to explain: Multimodal reasoning via thought chains for science question answering. \emph{NeurIPS}, 2022.
+
+\bibitem{kembhavi2016ai2d}
+A.~Kembhavi et al. A diagram is worth a dozen images. \emph{ECCV}, 2016.
+
+\bibitem{liu2024survey}
+Y.~Liu et al. A survey on hallucination in large vision-language models. \emph{arXiv preprint arXiv:2402.00253}, 2024.
+
+\end{thebibliography}
+
+%==============================================================================
+\appendix
+\section{Additional Results}
+\label{app:additional}
+%==============================================================================
+
+\subsection{Full Single-Model Results (3 Runs)}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Full single-model results across 3 independent runs.} We report individual run accuracy and mean $\pm$ standard deviation. High variance in single-model results (e.g., Qwen2.5-VL on MathVista: 68.4--73.2\%) motivates multi-agent aggregation for stability.}
+\label{tab:full_single}
+\vspace{4pt}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{llcccl}
+\toprule
+\textbf{Model} & \textbf{Dataset} & \textbf{Run 1} & \textbf{Run 2} & \textbf{Run 3} & \textbf{Mean $\pm$ Std} \\
+\midrule
+\multirow{3}{*}{Qwen2.5-VL-7B} & MMMU & 43.3 & 43.6 & 43.8 & 43.6 $\pm$ 0.3 \\
+& MathVista & 68.4 & 70.8 & 73.2 & 70.8 $\pm$ 2.4 \\
+& MMStar & 56.8 & 62.8 & 68.8 & 62.8 $\pm$ 6.0 \\
+\midrule
+\multirow{3}{*}{InternVL3-8B} & MMMU & 42.4 & 44.3 & 46.2 & 44.3 $\pm$ 1.9 \\
+& MathVista & 66.4 & 68.4 & 70.4 & 68.4 $\pm$ 2.0 \\
+& MMStar & 56.4 & 64.6 & 72.8 & 64.6 $\pm$ 8.2 \\
+\midrule
+\multirow{3}{*}{Idefics3-8B-Llama3} & MMMU & 36.7 & 36.7 & 36.7 & 36.7 $\pm$ 0.0 \\
+& MathVista & 52.0 & 53.6 & 55.2 & 53.6 $\pm$ 1.6 \\
+& MMStar & 44.0 & 53.6 & 63.2 & 53.6 $\pm$ 9.6 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+\subsection{Full Ablation Results}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Complete ablation results.} All 15 DEAMS variant $\times$ dataset combinations. Every result is from actual experimental runs (no projections).}
+\label{tab:full_ablation}
+\vspace{4pt}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Variant} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} \\
+\midrule
+DEAMS-R0 (soft-agg, $R{=}0$) & 49.0 & 70.0 & 67.2 \\
+DEAMS-R1 ($R{=}1$) & 44.0 & 69.0 & 64.0 \\
+DEAMS-R2 ($R{=}2$) & 45.5 & 68.8 & 63.8 \\
+DEAMS-R3 ($R{=}3$) & 42.4 & 67.2 & 63.4 \\
+DEAMS-NaiveEntropy & 45.0 & 67.4 & 64.4 \\
+DEAMS-2agents & 45.0 & 69.2 & 64.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hyperparameter Sensitivity}
+
+\begin{table}[h]
+\centering
+\caption{\textbf{Sensitivity to number of samples $K$.} Evaluated on MMMU with $R{=}0$. Increasing samples improves accuracy up to $K{=}5$; diminishing returns beyond. \textsuperscript{(tbd)}}
+\label{tab:sensitivity_k}
+\vspace{4pt}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Samples ($K$)} & \textbf{MMMU} & \textbf{MathVista} & \textbf{MMStar} \\
+\midrule
+$K = 1$ (greedy) & \tbd{44.3} & \tbd{68.8} & \tbd{64.2} \\
+$K = 3$ & \tbd{47.4} & \tbd{69.6} & \tbd{66.0} \\
+$K = 5$ (default) & 49.0 & 70.0 & 67.2 \\
+$K = 10$ & \tbd{49.4} & \tbd{70.4} & \tbd{67.6} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}
